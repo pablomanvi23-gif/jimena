@@ -1,0 +1,279 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>Cosmic Bloom - A Particle Universe Experience</title>
+<meta name="claude:search" content="Animación de una flor hecha con unas veinte mil partículas luminosas sobre fondo oscuro: un título con un corazón amarillo, un disco en espiral, una flor que florece, explota en una nube de brillo y vuelve a formarse con otro color. Estilo cósmico, como los reels de partículas.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+:root{color-scheme:dark;--fondo:#05060f;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+html{height:100%;scroll-padding-top:env(safe-area-inset-top,0px)}
+body{margin:0;height:100%;background:var(--fondo);overflow:hidden;display:flex;align-items:center;justify-content:center}
+canvas{display:block;width:min(100vw,133.33vh);height:auto;aspect-ratio:4/3;touch-action:manipulation}
+#ayuda{position:fixed;left:0;right:0;bottom:calc(12px + env(safe-area-inset-bottom,0px));text-align:center;font:14px Georgia,serif;color:#9aa3c7;transition:opacity 1.5s;pointer-events:none}
+</style>
+</head>
+<body>
+<canvas id="c" width="1000" height="750" aria-label="Flor de partículas animada"></canvas>
+<div id="ayuda">Espacio o toque: cambiar de color · F: pantalla completa</div>
+<script>
+(() => {
+'use strict';
+// ---------- CONFIGURACIÓN ----------
+const W = 1000, H = 750, LW = 500, LH = 375, TAU = Math.PI * 2, CX = 500, CY = 285, N_MAX = 20000;
+const T_TITULO = 7.5, REUNIR = 5, FORMAR = 7.5, FLORECER = 4, MANTENER = 9, EXPLOSION = 1.3, DISOLVER = 4.4;
+const INTERVALO_COLOR = 4.5, ESCALA = 1.48, DRAG = 1.2;
+const CG = Math.cos(-.28), SG = Math.sin(-.28), GS = .085, GN = 1.15, GB = .7;
+const PAL = [[[40, 235, 175], [30, 190, 150], [190, 255, 235]], [[150, 90, 255], [115, 60, 225], [225, 205, 255]],
+  [[255, 120, 170], [255, 165, 190], [255, 232, 215]], [[70, 170, 255], [105, 205, 255], [225, 245, 255]],
+  [[255, 165, 40], [255, 200, 90], [255, 242, 195]]];
+const NPAL = 5;
+const suave = x => { x = x < 0 ? 0 : x > 1 ? 1 : x; return x * x * (3 - 2 * x); };
+const clip = (x, a = 0, b = 1) => x < a ? a : x > b ? b : x;
+function semilla(s) { let a = s >>> 0; return () => { a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+const rr = semilla(7);
+const U = (a, b) => a + (b - a) * rr();
+const G = () => Math.sqrt(-2 * Math.log(1 - rr())) * Math.cos(TAU * rr());
+const f32 = n => new Float32Array(n);
+
+// ---------- GEOMETRÍA DE LA FLOR ----------
+function petalo(ang, largo, ancho, curva) {
+  largo *= ESCALA; ancho *= ESCALA;
+  const u = Math.pow(rr(), .85), m = rr();
+  const v = m < .45 ? (rr() < .5 ? -1 : 1) : m < .8 ? [-.55, 0, .55][Math.floor(rr() * 3)] + G() * .04 : U(-1, 1);
+  const fo = Math.pow(Math.sin(Math.PI * Math.pow(u, .8)), .9);
+  const x = largo * u, y = ancho * fo * v + curva * Math.sin(Math.PI * u) * largo * .12, c = Math.cos(ang), s = Math.sin(ang);
+  return [x * c - y * s, (x * s + y * c) * .85];
+}
+const P0 = [CX, CY + 10], P1 = [CX + 10, CY + 190], P2 = [CX - 80, CY + 330], P3 = [CX - 8, H - 30];
+function bez(t) {
+  const a = (1 - t) ** 3, b = 3 * (1 - t) ** 2 * t, c = 3 * (1 - t) * t * t, d = t ** 3;
+  return [a * P0[0] + b * P1[0] + c * P2[0] + d * P3[0], a * P0[1] + b * P1[1] + c * P2[1] + d * P3[1]];
+}
+const n = N_MAX;
+const ax = f32(n).fill(CX), ay = f32(n).fill(CY), rx = f32(n), ry = f32(n), brote = f32(n).fill(1), escal = f32(n), retr = f32(n),
+  kind = new Uint8Array(n), rnd = f32(n), fase = f32(n), sgn = f32(n), brillo = f32(n), dist01 = f32(n), altura = f32(n),
+  dR = f32(n), dA = f32(n), dW = f32(n);
+const cuenta = { nucleo: Math.floor(n * .08), petalo: Math.floor(n * .50), tallo: Math.floor(n * .12), hoja: Math.floor(n * .20) };
+cuenta.halo = n - cuenta.nucleo - cuenta.petalo - cuenta.tallo - cuenta.hoja;
+let ix0 = 0;
+for (let i = 0; i < cuenta.nucleo; i++, ix0++) { kind[ix0] = 0; rx[ix0] = G() * 16; ry[ix0] = G() * 16; retr[ix0] = .35 + .15 * rr(); }
+const anillos = [[9, 205, 58, .78, .20, 0], [9, 140, 46, .60, .18, Math.PI / 9], [6, 80, 30, .48, .14, .3]], reparto = [.50, .32];
+anillos.forEach(([np, L, Wd, r0, rw, off], r) => {
+  const k = r < 2 ? Math.floor(cuenta.petalo * reparto[r]) : cuenta.petalo - Math.floor(cuenta.petalo * .5) - Math.floor(cuenta.petalo * .32);
+  for (let j = 0; j < k; j++, ix0++) {
+    const pid = Math.floor(rr() * np), ang = TAU * pid / np + off + G() * .03, [x, y] = petalo(ang, L, Wd, (pid % 2 === 0 ? 1 : -1) * .8);
+    kind[ix0] = 1; rx[ix0] = x; ry[ix0] = y; retr[ix0] = r0 + rw * rr(); brote[ix0] = .42; escal[ix0] = [.35, .15, 0][r] + .25 * pid / np;
+  }
+});
+for (let j = 0; j < cuenta.tallo; j++, ix0++) {
+  const t = rr(), [bx, by] = bez(t);
+  kind[ix0] = 2; rx[ix0] = bx + G() * 1.8 + [-2, 0, 2][Math.floor(rr() * 3)] - CX; ry[ix0] = by + G() * 1.8 - CY; retr[ix0] = .3 * t;
+}
+const hojaBase = [bez(.42), bez(.62)];
+for (let j = 0; j < cuenta.hoja; j++, ix0++) {
+  const lado = Math.floor(rr() * 2), ang = (lado === 0 ? Math.PI + .5 : -.5) + G() * .02, [x, y] = petalo(ang, 150, 44, lado === 0 ? -1.2 : 1.2);
+  kind[ix0] = 3; ax[ix0] = hojaBase[lado][0]; ay[ix0] = hojaBase[lado][1]; rx[ix0] = x; ry[ix0] = y; retr[ix0] = .25 + .3 * rr(); brote[ix0] = .3; escal[ix0] = .3 * rr();
+}
+const HALO0 = ix0, K = cuenta.halo, hR = f32(K), hA = f32(K), hW = f32(K);
+for (let j = 0; j < K; j++, ix0++) {
+  kind[ix0] = 4; hR[j] = U(120, 300); hA[j] = U(0, TAU); hW[j] = (rr() < .5 ? -1 : 1) * U(.15, .5) / (hR[j] / 150); retr[ix0] = .5 + .5 * rr();
+}
+const colTab = f32(NPAL * n * 3), kmul = [1, 1, .85, .9, .7];
+for (let i = 0; i < n; i++) {
+  rnd[i] = rr(); fase[i] = U(0, TAU); sgn[i] = rr() < .5 ? -1 : 1;
+  let x = ax[i] + rx[i], y = ay[i] + ry[i];
+  if (i >= HALO0) { const j = i - HALO0; x = CX + hR[j] * Math.cos(hA[j]); y = CY + hR[j] * .8 * Math.sin(hA[j]); }
+  const d = Math.hypot(x - CX, y - CY);
+  dist01[i] = clip(d / 470); altura[i] = clip((y - CY) / (H - CY));
+  let kc = clip(d / 250);
+  if (kind[i] === 2 || kind[i] === 3) kc = .55 + .4 * clip(d / 450);
+  if (kind[i] === 4) kc = .6 + .3 * rnd[i];
+  const a = clip(kc / .35), b = clip((kc - .35) / .65);
+  for (let p = 0; p < NPAL; p++) { const [tip, mid, hot] = PAL[p]; for (let c = 0; c < 3; c++) colTab[(p * n + i) * 3 + c] = (hot[c] * (1 - a) + mid[c] * a) * (1 - b) + tip[c] * b; }
+  brillo[i] = U(.5, 1) * kmul[kind[i]];
+  const u = rr(); dR[i] = (330 * Math.pow(u, 1.7) + 8) * (1 + G() * .07);
+  dA[i] = Math.floor(rr() * 3) * TAU / 3 + 2.4 * Math.log1p(dR[i] / 45) + G() * .22; dW[i] = 1 / Math.pow(1 + dR[i] / 150, .35);
+}
+
+// ---------- ESCENA ----------
+const px = f32(n), py = f32(n), snx = f32(n), sny = f32(n), sex = f32(n), sey = f32(n), vx = f32(n), vy = f32(n), vis = f32(n),
+  dX = f32(n), dY = f32(n), tX = f32(n), tY = f32(n);
+for (let i = 0; i < n; i++) { const a = U(0, TAU), r = U(300, 700); snx[i] = CX + r * Math.cos(a); sny[i] = CY + r * Math.sin(a) * .7; px[i] = snx[i]; py[i] = sny[i]; }
+let t = 0, ct = 0, ciclo = 0, faseN = 'reunir', palExtra = 0, flash = 0, gainSoft = 1, nAct = n;
+const NP = 260, pX = f32(NP), pY = f32(NP), pV = f32(NP), pF = f32(NP);
+for (let i = 0; i < NP; i++) { pX[i] = U(0, W); pY[i] = U(0, H); pV[i] = U(4, 14); pF[i] = U(0, TAU); }
+// corazón amarillo del título
+const TITULO_Y = Math.floor(H * .36), HCX = W / 2, HCY = TITULO_Y + 168 + 105, NH = 2200;
+const cRx = f32(NH), cRy = f32(NH), cIx = f32(NH), cIy = f32(NH), cF = f32(NH), cB = f32(NH);
+for (let i = 0; i < NH; i++) {
+  const tt = rr() * TAU, es = rr() < .3 ? Math.sqrt(rr()) * .9 : 1, a = U(0, TAU), r = U(250, 600);
+  cRx[i] = 16 * Math.pow(Math.sin(tt), 3) * 88 / 17 * es + G() * 2.2;
+  cRy[i] = -(13 * Math.cos(tt) - 5 * Math.cos(2 * tt) - 2 * Math.cos(3 * tt) - Math.cos(4 * tt)) * 88 / 17 * es + G() * 2.2;
+  cIx[i] = HCX + r * Math.cos(a); cIy[i] = HCY + r * Math.sin(a) * .7; cF[i] = U(0, TAU); cB[i] = U(.5, 1);
+}
+const cx_ = document.getElementById('c').getContext('2d');
+const mk = (w, h) => { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; };
+// fondo
+const fondoC = mk(W, H);
+{
+  const im = new ImageData(W, H), d = im.data;
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const q = clip(Math.hypot((x - W / 2) / (W * .65), (y - H * .4) / (H * .7))), j = (y * W + x) * 4;
+    d[j] = 4 + 8 * (1 - q); d[j + 1] = 5 + 10 * (1 - q); d[j + 2] = 14 + 22 * (1 - q); d[j + 3] = 255;
+  }
+  for (let s = 0; s < 170; s++) { const j = (Math.floor(U(0, H)) * W + Math.floor(U(0, W))) * 4, v = U(30, 120); d[j] += v; d[j + 1] += v; d[j + 2] += v; }
+  fondoC.getContext('2d').putImageData(im, 0, 0);
+}
+// título (dos líneas con letras separadas)
+const tituloC = (() => {
+  const F = '"Segoe UI",Arial,Helvetica,"DejaVu Sans",sans-serif', lineas = ["PARA LA MEJOR PRIMA", "DEL MUNDO"], tmp = mk(10, 10).getContext('2d');
+  const medir = (s, px_, esp) => { tmp.font = `bold ${px_}px ${F}`; return [...s].reduce((a, c) => a + tmp.measureText(c).width, 0) + esp * (s.length - 1); };
+  const sc = Math.min(1, W * .94 / Math.max(...lineas.map(s => medir(s, 70, 12))));
+  const fs = 70 * sc, esp = 12 * sc, ww = Math.ceil(Math.max(...lineas.map(s => medir(s, fs, esp)))) + 4, c = mk(ww, 168), g = c.getContext('2d');
+  g.font = `bold ${fs}px ${F}`; g.fillStyle = 'rgb(240,244,255)'; g.textBaseline = 'middle';
+  lineas.forEach((s, li) => { let x = (ww - medir(s, fs, esp)) / 2; for (const ch of s) { g.fillText(ch, x, 40 + li * 86); x += g.measureText(ch).width + esp; } });
+  return c;
+})();
+// capas de brillo
+const trail = f32(LW * LH * 3), loC = mk(LW, LH), blC = mk(LW, LH), c250 = mk(250, 187), c125 = mk(125, 94), c62 = mk(62, 47), c50 = mk(50, 37);
+const loI = new ImageData(LW, LH), blI = new ImageData(LW, LH), nitC = mk(W, H), nitI = new ImageData(W, H), nit32 = new Uint32Array(nitI.data.buffer);
+for (let i = 3; i < loI.data.length; i += 4) { loI.data[i] = 255; blI.data[i] = 255; }
+
+function paleta() {
+  const p = t / INTERVALO_COLOR + palExtra, i = Math.floor(p);
+  return [i % NPAL, (i + 1) % NPAL, suave((p - i - (1 - 2.5 / INTERVALO_COLOR)) / (2.5 / INTERVALO_COLOR))];
+}
+function disco(tt) {
+  for (let i = 0; i < n; i++) { const a = dA[i] + dW[i] * tt, x = dR[i] * Math.cos(a), y = dR[i] * Math.sin(a) * .36; dX[i] = CX + x * CG - y * SG; dY[i] = CY + x * SG + y * CG; }
+}
+function objetivo(tt, abre) {
+  const s1 = Math.sin(tt * .7);
+  for (let i = 0; i < n; i++) {
+    const s = suave((abre - escal[i]) / .6), esc = brote[i] + (1 - brote[i]) * s, vi = (1 - altura[i]) ** 2;
+    tX[i] = ax[i] + rx[i] * esc + 7 * Math.sin(tt * 1.1 + altura[i] * 2.5) * vi + 1.6 * Math.sin(fase[i] + tt * 2.3);
+    tY[i] = ay[i] + ry[i] * esc + 2 * Math.sin(fase[i] * 1.7 + tt * 1.9) + 3 * s1 * vi;
+  }
+  for (let j = 0; j < K; j++) { const i = HALO0 + j, a = hA[j] + hW[j] * tt; tX[i] = CX + hR[j] * Math.cos(a); tY[i] = CY + hR[j] * .8 * Math.sin(a); }
+}
+function actualizar(dt) {
+  t += dt; ct += dt;
+  const e0 = REUNIR + FORMAR + FLORECER + MANTENER;
+  gainSoft = 1;
+  if (ct < REUNIR) {
+    faseN = 'reunir'; disco(t); const v0 = ciclo === 0 ? 0 : .35;
+    for (let i = 0; i < n; i++) { const gi = suave(ct / REUNIR * 1.4 - rnd[i] * .4); px[i] = snx[i] * (1 - gi) + dX[i] * gi; py[i] = sny[i] * (1 - gi) + dY[i] * gi; vis[i] = v0 + (1 - v0) * gi; }
+  } else if (ct < REUNIR + FORMAR) {
+    faseN = 'formar'; const pt = ct - REUNIR; disco(t); objetivo(t, 0);
+    for (let i = 0; i < n; i++) {
+      const fi = suave((pt - retr[i] * .55 * FORMAR) / (.45 * FORMAR)), q = fi * (1 - fi) * .35 * sgn[i];
+      px[i] = dX[i] * (1 - fi) + tX[i] * fi - (tY[i] - dY[i]) * q; py[i] = dY[i] * (1 - fi) + tY[i] * fi + (tX[i] - dX[i]) * q; vis[i] = 1;
+    }
+  } else if (ct < e0) {
+    faseN = ct < REUNIR + FORMAR + FLORECER ? 'florecer' : 'mantener'; objetivo(t, suave((ct - REUNIR - FORMAR) / FLORECER));
+    for (let i = 0; i < n; i++) { px[i] = tX[i]; py[i] = tY[i]; vis[i] = 1; }
+  } else {
+    const pe = ct - e0;
+    if (faseN !== 'explotar' && faseN !== 'disolver') {
+      for (let i = 0; i < n; i++) {
+        sex[i] = px[i]; sey[i] = py[i];
+        const dx = px[i] - CX, dy = py[i] - CY, nr = Math.hypot(dx, dy) + 1e-3, sp = 60 + 230 * rnd[i];
+        vx[i] = dx / nr * sp + -dy / nr * 90 * sgn[i]; vy[i] = dy / nr * sp + dx / nr * 90 * sgn[i];
+      }
+      flash = 1;
+    }
+    faseN = pe < EXPLOSION ? 'explotar' : 'disolver';
+    const k = (1 - Math.exp(-DRAG * pe)) / DRAG, v = 1 - .5 * suave(pe / (EXPLOSION + DISOLVER));
+    for (let i = 0; i < n; i++) { px[i] = sex[i] + vx[i] * k + Math.sin(fase[i] + t) * 6 * pe; py[i] = sey[i] + vy[i] * k + Math.cos(fase[i] * 1.3 + t * .8) * 6 * pe; vis[i] = v; }
+    gainSoft = 1 + 2.4 * suave(pe / 2);
+    if (pe >= EXPLOSION + DISOLVER) { snx.set(px); sny.set(py); ct = 0; ciclo++; faseN = 'reunir'; }
+  }
+  flash = Math.max(0, flash - dt * 2.2);
+  for (let i = 0; i < NP; i++) { pY[i] -= pV[i] * dt; if (pY[i] < -5) pY[i] = H + 5; }
+}
+
+// ---------- DIBUJO ----------
+function dibujar() {
+  const [pa, pb, ps] = paleta(), na = nAct, nb = n;
+  const titulo = ciclo === 0 && t < T_TITULO;
+  const entra = suave((t - .3) / 1.6), sale = suave((t - (T_TITULO - 1.2)) / 1.2);
+  const corazonOn = titulo && entra > 0 && sale < 1, latido = 1 + .05 * Math.sin(t * 5);
+  const gsoft = GS * gainSoft, cuerpo = suave((ct - REUNIR) / (FORMAR + FLORECER)), formando = faseN === 'formar' || faseN === 'florecer' || faseN === 'mantener';
+  for (let i = 0; i < trail.length; i++) trail[i] *= .86;
+  nit32.fill(0xFF000000);
+  const total = na + (corazonOn ? NH : 0);
+  for (let q = 0; q < total; q++) {
+    let x, y, r, g, b, br;
+    if (q < na) {
+      const i = q, m = clip(ps * 1.7 - dist01[i] * .7), oa = (pa * nb + i) * 3, ob = (pb * nb + i) * 3;
+      r = colTab[oa] * (1 - m) + colTab[ob] * m; g = colTab[oa + 1] * (1 - m) + colTab[ob + 1] * m; b = colTab[oa + 2] * (1 - m) + colTab[ob + 2] * m;
+      br = brillo[i] * (.78 + .22 * Math.sin(t * 3.1 + fase[i])) * vis[i];
+      if (formando && kind[i] === 0) br *= 1 + .9 * cuerpo;
+      br += flash * .6; x = px[i]; y = py[i];
+    } else {
+      const j = q - na, xi = cIx[j] * (1 - entra) + (HCX + cRx[j] * latido) * entra, yi = cIy[j] * (1 - entra) + (HCY + cRy[j] * latido) * entra;
+      x = xi + (xi - HCX) * sale * 1.6; y = yi + (yi - HCY) * sale * 1.6; r = 255; g = 215; b = 60;
+      br = cB[j] * (.7 + .3 * Math.sin(t * 4 + cF[j])) * entra * (1 - sale) * 1.1;
+    }
+    const lx = (x * .5) | 0, ly = (y * .5) | 0;
+    if (x >= 0 && y >= 0 && lx < LW && ly < LH) { const o = (ly * LW + lx) * 3, w = br * gsoft; trail[o] += r * w; trail[o + 1] += g * w; trail[o + 2] += b * w; }
+    const ix = x | 0, iy = y | 0;
+    if (x >= 0 && y >= 0 && ix < W - 1 && iy < H) {
+      const k = br * GN, cr = Math.min(r * k, 255) | 0, cg = Math.min(g * k, 255) | 0, cb = Math.min(b * k, 255) | 0, o = iy * W + ix;
+      nit32[o] = 0xFF000000 | cb << 16 | cg << 8 | cr;
+      if (br > .85) nit32[o + 1] = 0xFF000000 | (cb >> 1) << 16 | (cg >> 1) << 8 | (cr >> 1);
+    }
+  }
+  for (let i = 0; i < NP; i++) {   // polvo flotante
+    const dx = mod((pX[i] + 12 * Math.sin(t * .4 + pF[i])) | 0, W - 1), dy = pY[i] | 0;
+    if (dy < 0 || dy >= H) continue;
+    const o = dy * W + dx, v = nit32[o], pr = Math.floor((PAL[pa][1][0] * (1 - ps) + PAL[pb][1][0] * ps) * .35), pg = Math.floor((PAL[pa][1][1] * (1 - ps) + PAL[pb][1][1] * ps) * .35), pbl = Math.floor((PAL[pa][1][2] * (1 - ps) + PAL[pb][1][2] * ps) * .35);
+    nit32[o] = 0xFF000000 | Math.max(pbl, (v >> 16) & 255) << 16 | Math.max(pg, (v >> 8) & 255) << 8 | Math.max(pr, v & 255);
+  }
+  const lo = loI.data, bl = blI.data;
+  for (let i = 0, j = 0; i < trail.length; i += 3, j += 4) {
+    lo[j] = Math.min(trail[i], 255); lo[j + 1] = Math.min(trail[i + 1], 255); lo[j + 2] = Math.min(trail[i + 2], 255);
+    bl[j] = Math.min(trail[i] * GB, 255); bl[j + 1] = Math.min(trail[i + 1] * GB, 255); bl[j + 2] = Math.min(trail[i + 2] * GB, 255);
+  }
+  loC.getContext('2d').putImageData(loI, 0, 0); blC.getContext('2d').putImageData(blI, 0, 0); nitC.getContext('2d').putImageData(nitI, 0, 0);
+  c250.getContext('2d').drawImage(blC, 0, 0, 250, 187); c125.getContext('2d').drawImage(c250, 0, 0, 125, 94);
+  c62.getContext('2d').drawImage(c125, 0, 0, 62, 47); c50.getContext('2d').drawImage(c62, 0, 0, 50, 37);
+  const s = cx_; s.imageSmoothingEnabled = true; s.imageSmoothingQuality = 'high';
+  s.globalCompositeOperation = 'source-over'; s.globalAlpha = 1; s.drawImage(fondoC, 0, 0);
+  s.globalCompositeOperation = 'lighter';
+  s.drawImage(loC, 0, 0, W, H); s.drawImage(c125, 0, 0, W, H); s.drawImage(c50, 0, 0, W, H); s.drawImage(nitC, 0, 0);
+  if (flash > 0) { const v = Math.floor(150 * flash * flash); s.fillStyle = `rgb(${v},${v},${v})`; s.fillRect(0, 0, W, H); }
+  s.globalCompositeOperation = 'source-over';
+  if (titulo) {
+    s.globalAlpha = suave((t - .6) / 1.4) * (1 - suave((t - (T_TITULO - 1.6)) / 1.4));
+    s.drawImage(tituloC, (W - tituloC.width) / 2, TITULO_Y); s.globalAlpha = 1;
+  }
+}
+function mod(a, m) { return ((a % m) + m) % m; }
+// calidad adaptable: menos partículas si va lento
+function calidad(fps) {
+  if (fps < 40 && nAct > 5000) nAct = Math.floor(nAct * .92);
+  else if (fps > 58 && nAct < n) nAct = Math.min(n, Math.floor(nAct * 1.03) + 1);
+}
+// ---------- BUCLE Y TECLAS ----------
+let ultimo = 0, cuadros = 0; const dts = [];
+function bucle(now) {
+  requestAnimationFrame(bucle);
+  if (!ultimo) { ultimo = now; return; }
+  const dt = Math.min((now - ultimo) / 1000, .05); ultimo = now;
+  dts.push(dt); if (dts.length > 10) dts.shift();
+  actualizar(dt); dibujar();
+  if (++cuadros % 30 === 0) calidad(dts.length / dts.reduce((a, b) => a + b, 0));
+}
+const lienzo = document.getElementById('c');
+addEventListener('keydown', e => {
+  if (e.code === 'Space') { palExtra++; e.preventDefault(); }
+  else if (e.key === 'f' || e.key === 'F' || e.key === 'F11') { e.preventDefault(); document.fullscreenElement ? document.exitFullscreen() : lienzo.requestFullscreen && lienzo.requestFullscreen(); }
+});
+lienzo.addEventListener('click', () => { palExtra++; });
+setTimeout(() => { document.getElementById('ayuda').style.opacity = 0; }, 9000);
+requestAnimationFrame(bucle);
+})();
+</script>
+</body>
+</html>
